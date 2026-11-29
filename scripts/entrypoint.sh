@@ -175,6 +175,7 @@ fi
 # 故意按空格拆分（不交给 shell 解释）；set -f 让通配符保持字面量
 if [ -n "${EXTRA_ARGS:-}" ]; then
 	set -f
+	# shellcheck disable=SC2086
 	set -- "$@" $EXTRA_ARGS
 	set +f
 fi
