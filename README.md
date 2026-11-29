@@ -134,6 +134,7 @@ scripts/cli.sh build     # 本机架构，打 :<版本> 和 :latest
 scripts/cli.sh buildall  # 双架构构建（只进 buildx 缓存，不 push）
 scripts/cli.sh run       # 用 ./data 起一个临时服务器
 scripts/cli.sh push      # 双架构构建并推 Docker Hub（需 docker login）
+scripts/dockerhub-sync.sh  # 把 docs/dockerhub.md 同步成 Docker Hub 仓库说明
 ```
 
 CI 在 `.github/workflows/`：
@@ -143,6 +144,7 @@ CI 在 `.github/workflows/`：
   需要的 Secrets：`DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`；GHCR 用内置 `GITHUB_TOKEN`。
 - `tml-version.yml`：每天检查 tML 稳定版，比 Dockerfile 里的新就改 `ARG TMLVERSION`、
   提交 + 打 tag 并触发构建。不需要就删掉这个文件。
+- `dockerhub-docs.yml`：改 `docs/dockerhub.md` 后自动同步到 Docker Hub 仓库说明。
 
 `ARG TMLVERSION` 是版本唯一来源，手动升级：
 

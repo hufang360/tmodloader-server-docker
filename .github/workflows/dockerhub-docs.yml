@@ -1,0 +1,31 @@
+name: Sync Docker Hub overview
+
+# 把 docs/dockerhub.md 同步到 Docker Hub 仓库的「说明」。
+# 改了文档就自动跑，省得手动去网页上粘。
+#
+# 注意：DOCKERHUB_TOKEN 需要有改仓库设置的权限（创建 PAT 时 Read/Write/Delete 全勾）。
+# 只有 Read/Write 的 token 会 403 insufficient scope，这时这步会失败但不影响镜像发布。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/dockerhub.md
+      - scripts/dockerhub-sync.sh
+      - .github/workflows/dockerhub-docs.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sync overview
+        continue-on-error: true
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: scripts/dockerhub-sync.sh
