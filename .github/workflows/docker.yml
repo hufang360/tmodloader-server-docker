@@ -1,0 +1,119 @@
+name: Build and push image
+
+# 触发方式：
+#   1. 推 tag（v*）→ 构建并推送 <tag> + latest
+#   2. Actions 页面手动触发（可指定 tML 版本、是否覆盖 latest）
+#   3. 被 tml-version.yml 调用（workflow_call）
+#
+# 需要配置的 Secrets（仓库 Settings → Secrets and variables → Actions）：
+#   DOCKERHUB_USERNAME  Docker Hub 用户名（同时用于镜像名）
+#   DOCKERHUB_TOKEN     Docker Hub Access Token（不是登录密码）
+# GHCR 用内置 GITHUB_TOKEN，不需要额外配置。
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tml_version:
+        description: "要打包的 tML 版本（留空 = Dockerfile 里 pin 的那个）"
+        required: false
+        type: string
+        default: ""
+      push_latest:
+        description: "是否同时覆盖 latest"
+        required: true
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      tml_version:
+        description: "要打包的 tML 版本"
+        required: true
+        type: string
+      push_latest:
+        description: "是否同时覆盖 latest"
+        required: false
+        type: boolean
+        default: false
+
+env:
+  IMAGE_NAME: tmodloader-server
+  PLATFORMS: linux/amd64,linux/arm64
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # 版本号单一来源：优先用入参，其次 tag，最后 Dockerfile 里的 ARG
+      - name: Resolve tML version
+        id: ver
+        run: |
+          set -euo pipefail
+          if [ -n "${{ inputs.tml_version }}" ]; then
+            v="${{ inputs.tml_version }}"
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            v="$GITHUB_REF_NAME"
+          else
+            v="$(sed -n 's/^ARG TMLVERSION=//p' Dockerfile | head -1)"
+          fi
+          [[ "$v" == v* ]] || v="v$v"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "版本：$v"
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
+            ghcr.io/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=${{ steps.ver.outputs.version }}
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' || inputs.push_latest }}
+          labels: |
+            org.opencontainers.image.title=tModLoader dedicated server
+            org.opencontainers.image.description=tModLoader dedicated server, no SteamCMD, amd64 + arm64
+            org.opencontainers.image.version=${{ steps.ver.outputs.version }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ env.PLATFORMS }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            TMLVERSION=${{ steps.ver.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # 关掉都能省事的两个附加产物：多架构镜像的 attestation 会让老客户端拉取报错
+          provenance: false
+          sbom: false

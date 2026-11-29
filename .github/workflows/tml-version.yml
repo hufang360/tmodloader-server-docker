@@ -1,0 +1,71 @@
+name: Track new tModLoader release
+
+# 每天检查一次 tModLoader 的稳定版：比 Dockerfile 里 pin 的版本新，就
+#   1. 改 Dockerfile 的 ARG TMLVERSION
+#   2. 提交 + 打 tag（tag 是镜像的版本号）
+#   3. 调用 docker.yml 构建并推送
+#
+# 不需要自动跟进就删掉这个文件。
+# 注意：GITHUB_TOKEN 推的 tag 不会触发其他 workflow，所以最后一步是显式调用。
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "即使版本没变也重新构建"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.cmp.outputs.changed }}
+      version: ${{ steps.cmp.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compare with latest stable release
+        id: cmp
+        run: |
+          set -euo pipefail
+          latest="$(curl -fsSL https://api.github.com/repos/tModLoader/tModLoader/releases \
+            | jq -r 'map(select(.prerelease == false)) | first | .tag_name')"
+          current="$(sed -n 's/^ARG TMLVERSION=//p' Dockerfile | head -1)"
+          echo "Dockerfile: $current / 上游最新稳定版: $latest"
+          echo "version=$latest" >> "$GITHUB_OUTPUT"
+          if [ "$latest" != "$current" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            sed -i "s/^ARG TMLVERSION=.*/ARG TMLVERSION=$latest/" Dockerfile
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Commit and tag
+        if: steps.cmp.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          v="${{ steps.cmp.outputs.version }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore: 跟进 tModLoader $v"
+          git push
+          git tag "$v"
+          git push origin "$v"
+
+  build:
+    needs: check
+    if: needs.check.outputs.changed == 'true' || inputs.force
+    uses: ./.github/workflows/docker.yml
+    with:
+      tml_version: ${{ needs.check.outputs.version }}
+      push_latest: true
+    secrets: inherit

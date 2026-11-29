@@ -1,0 +1,37 @@
+# 复制成 docker-compose.yml 再改；docker compose 会自动读同目录的 .env
+#
+# 环境变量名对应 serverconfig.txt 里的键名，只在「首次生成配置」时生效；
+# 之后要么改 ./data/serverconfig.txt，要么用 CONFIG_RESET=1 按这里重建。
+services:
+  tml:
+    image: hufang360/tmodloader-server:latest
+    container_name: tml
+    restart: unless-stopped
+    # 服务器从 stdin 读控制台指令：stdin 要开着，tty 关掉，宿主机才能把指令喂进去
+    stdin_open: true
+    tty: false
+    ports:
+      - "${PORT:-7777}:${PORT:-7777}"
+    environment:
+      PORT: ${PORT:-7777}
+      MAXPLAYERS: ${MAXPLAYERS:-8}
+      PASSWORD: ${PASSWORD:-}
+      LANGUAGE: ${LANGUAGE:-zh-Hans}
+      MOTD: ${MOTD:-}
+      SECURE: ${SECURE:-1}
+      # 相对 /data 或容器内绝对路径；不存在时配合 AUTOCREATE 自动建图
+      WORLD: ${WORLD:-Worlds/world.wld}
+      WORLDNAME: ${WORLDNAME:-}
+      AUTOCREATE: ${AUTOCREATE:-}
+      SEED: ${SEED:-}
+      DIFFICULTY: ${DIFFICULTY:-}
+      # 创意工坊 id，逗号分隔；也可以写进 ./data/Mods/install.txt
+      WORKSHOP_IDS: ${WORKSHOP_IDS:-}
+      # 额外启动参数，例如 "-npcstream 30 -modpack xyz"
+      EXTRA_ARGS: ${EXTRA_ARGS:-}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      # Mods/ Worlds/ ModConfigs/ config.json serverconfig.txt steamapps/ tModLoader-Logs/ 都在这里
+      - ./data:/data
+    # tML 收到 SIGTERM 会先存世界再退出，给足时间
+    stop_grace_period: 60s
