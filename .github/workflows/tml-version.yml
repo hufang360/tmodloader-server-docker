@@ -1,20 +1,33 @@
 name: Track new tModLoader release
 
-# 每天检查一次 tModLoader 的稳定版：比 Dockerfile 里 pin 的版本新，就
+# 每周检查一次 tModLoader 的稳定版：比 Dockerfile 里 pin 的版本新，就
 #   1. 改 Dockerfile 的 ARG TMLVERSION
 #   2. 提交 + 打 tag（tag 是镜像的版本号）
 #   3. 调用 docker.yml 构建并推送
+# 失败会自动开 issue，避免"定时任务悄悄挂了没人知道"。
 #
-# 不需要自动跟进就删掉这个文件。
+# 手动指定版本立即更新：Actions → 本工作流 → Run workflow → 填 tml_version。
+#
 # 注意：GITHUB_TOKEN 推的 tag 不会触发其他 workflow，所以最后一步是显式调用。
 
 on:
   schedule:
-    - cron: "17 3 * * *"
+    # 每周一 03:17 UTC（北京时间周一 11:17）
+    - cron: "17 3 * * 1"
   workflow_dispatch:
     inputs:
+      tml_version:
+        description: "指定版本立即更新，例如 v2026.10.1.2 或 2026.10.1.2（留空 = 查上游最新稳定版）"
+        required: false
+        type: string
+        default: ""
+      push_latest:
+        description: "是否同时覆盖 latest"
+        required: true
+        type: boolean
+        default: true
       force:
-        description: "即使版本没变也重新构建"
+        description: "版本没变化也重新构建"
         required: true
         type: boolean
         default: false
@@ -22,6 +35,7 @@ on:
 permissions:
   contents: write
   packages: write
+  issues: write
 
 jobs:
   check:
@@ -29,22 +43,41 @@ jobs:
     outputs:
       changed: ${{ steps.cmp.outputs.changed }}
       version: ${{ steps.cmp.outputs.version }}
+      push_latest: ${{ steps.cmp.outputs.push_latest }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Compare with latest stable release
+      - name: Resolve target version
         id: cmp
+        env:
+          # 带上 token 把限额从 60 次/小时提到 5000，避免共享出口 IP 偶发 403
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MANUAL: ${{ inputs.tml_version }}
         run: |
           set -euo pipefail
-          latest="$(curl -fsSL https://api.github.com/repos/tModLoader/tModLoader/releases \
-            | jq -r 'map(select(.prerelease == false)) | first | .tag_name')"
           current="$(sed -n 's/^ARG TMLVERSION=//p' Dockerfile | head -1)"
-          echo "Dockerfile: $current / 上游最新稳定版: $latest"
-          echo "version=$latest" >> "$GITHUB_OUTPUT"
-          if [ "$latest" != "$current" ]; then
+          if [ -n "$MANUAL" ]; then
+            target="$MANUAL"
+            [[ "$target" == v* ]] || target="v$target"
+          else
+            target="$(curl -fsSL --retry 3 --retry-all-errors \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              https://api.github.com/repos/tModLoader/tModLoader/releases \
+              | jq -r 'map(select(.prerelease == false)) | first | .tag_name')"
+          fi
+          [ -n "$target" ] && [ "$target" != "null" ]
+          printf 'Dockerfile: %s / 目标: %s\n' "$current" "$target"
+          echo "version=$target" >> "$GITHUB_OUTPUT"
+          # 定时任务默认覆盖 latest；手动触发按入参
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            echo "push_latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "push_latest=${{ inputs.push_latest }}" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$target" != "$current" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
-            sed -i "s/^ARG TMLVERSION=.*/ARG TMLVERSION=$latest/" Dockerfile
+            sed -i "s/^ARG TMLVERSION=.*/ARG TMLVERSION=$target/" Dockerfile
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
@@ -58,8 +91,12 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -am "chore: 跟进 tModLoader $v"
           git push
-          git tag "$v"
-          git push origin "$v"
+          if git rev-parse -q --verify "refs/tags/$v" >/dev/null; then
+            echo "tag $v 已存在，跳过"
+          else
+            git tag "$v"
+            git push origin "$v"
+          fi
 
   build:
     needs: check
@@ -67,5 +104,31 @@ jobs:
     uses: ./.github/workflows/docker.yml
     with:
       tml_version: ${{ needs.check.outputs.version }}
-      push_latest: true
+      push_latest: ${{ needs.check.outputs.push_latest == 'true' }}
     secrets: inherit
+
+  notify:
+    needs: [check, build]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or comment issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          title="tModLoader 自动跟进失败"
+          body=$(printf '自动跟进 %s 失败。\n\n运行记录：%s\n' "${VERSION:-未知}" "$RUN_URL")
+          num=$(gh issue list -R "$REPO" --state open --limit 100 --json number,title \
+            --jq ".[] | select(.title == \"$title\") | .number" | head -1)
+          if [ -n "$num" ]; then
+            gh issue comment "$num" -R "$REPO" --body "$body"
+            echo "已在 issue #$num 追加评论"
+          else
+            gh issue create -R "$REPO" --title "$title" --body "$body"
+          fi
