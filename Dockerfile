@@ -39,8 +39,11 @@ RUN curl -fsSL --http1.1 -o /tmp/tml.zip \
 # 服务器用不到的东西删掉：别的平台的原生库、调试符号、XML 文档、客户端启动脚本。
 # 注意 tModLoader.runtimeconfig.dev.json 名字像调试残留，其实是 Libraries/ 的程序集探测路径
 # （additionalProbingPaths），删了启动会 FileNotFound: ReLogic。
+# Content/ 是客户端美术资源，服务器用不到（删了实测能正常启动、加载 mod）。
+# Libraries/Native/Linux* 里的 SDL2/FNA3D/FAudio 不能删：服务器自己也得解析 SDL2（没有就直接报
+# Unable to load shared library 'SDL2'）。
 RUN cd /opt/tModLoader \
- && rm -rf Libraries/Native/Windows Libraries/Native/OSX \
+ && rm -rf Content Libraries/Native/Windows Libraries/Native/OSX \
            LaunchUtils DedicatedServerUtils tModPorter tModPorter.dll.config \
            tModLoader.pdb tModLoader.xml RecentGitHubCommits.txt tMLMod.targets \
            serverconfig.txt start-tModLoader.sh start-tModLoader-FamilyShare.sh \
