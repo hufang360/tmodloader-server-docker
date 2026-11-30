@@ -17,6 +17,15 @@ ARG DD_VERSION=3.4.0
 # start 脚本用 DOTNET_ROLL_FORWARD=Disable 启本地 dotnet，版本对不上会直接启动失败。
 ARG DOTNET_VERSION=8.0.34
 
+# 备选：直接拿 dotnet/runtime:8.0 当底座，不单独装一份运行时（可以省掉下面的 dotnet 阶段），
+# 靠 ScriptCaller 的 fallback 分支用系统 dotnet。两种做法体积几乎一样（runtime:8.0 ≈
+# runtime-deps + tarball），区别只在：
+#   - 预装到 $root/dotnet：脚本走 "Launched Using Local Dotnet"，会 DOTNET_ROLL_FORWARD=Disable，
+#     所以 runtimeconfig 的补丁号必须和装的完全一致（就是这个 ARG）。
+#   - 共用底座（$root/dotnet 不存在）：脚本走 "Launched Using System Dotnet"，默认 minor rollforward，
+#     runtimeconfig 留 8.0.0 就行，8.0.x 任意补丁版都能跑（底座 tag 浮动也不会炸）；
+#     代价是 InstallDotNet.sh 会先报一句下载失败（没 curl/wget）再回退，输出略丑。
+
 ###############################################################################
 # .NET 运行时：按目标架构取官方 tarball，装到 start 脚本约定的 $root/dotnet
 # （注意不是 dotnet_arm64：那个分支是 macOS 的，Linux 上 uname -m 是 aarch64）。
