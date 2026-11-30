@@ -224,9 +224,13 @@ group_alive() {
 
 # 只由 trap 调用
 # shellcheck disable=SC2329
+stopping=0
 on_signal() {
-	# 先忽略，免得下面广播回来的那份把自己弄死
 	trap '' TERM INT
+	stopping=1
+	# 必须发 TERM：实测 dotnet 收到 SIGINT 既不存盘也不退出（会一直挂着），
+	# 只有 SIGTERM 才走“存盘再退出”。tty 下 Ctrl-C 的 SIGINT 是内核发给整个前台组的，
+	# 所以这里再补一发 TERM 才真正停得下来。
 	kill -TERM 0 2>/dev/null || true
 }
 
@@ -238,10 +242,23 @@ trap on_signal TERM INT
 exec 3<&0
 /opt/tModLoader/start-tModLoaderServer.sh "$@" <&3 &
 child=$!
-# set -e 下 wait 被信号打断（返回 143）会直接退出脚本，drain 就不跑了，所以显式接住
+# set -e 下 wait 被信号打断（返回 143）会直接退出脚本，drain 就不跑了，所以显式接住。
+# 被打断后要接着等：信号只是通知，dotnet 还要存盘。
 status=0
-wait "$child" || status=$?
+while :; do
+	if wait "$child"; then
+		status=0
+		break
+	fi
+	status=$?
+	# 被打断但子进程还活着 → 继续等（存盘要几秒）；死了 → 这个码就是真结局
+	kill -0 "$child" 2>/dev/null || break
+done
 
 # 信号之后 dotnet 还在存盘，等整组（含它）退干净。PID 1 先退的话容器会被直接干掉。
 while group_alive; do sleep 1; done
+
+# 外部信号触发的停服（docker stop / Ctrl-C）统一报 0，否则 compose 的 restart: on-failure
+# 会把“人主动停服”当崩溃拉起来。真崩溃（段错误、kill -9）保留非 0，才能被拉起来。
+[ "$stopping" = "1" ] && status=0
 exit "$status"

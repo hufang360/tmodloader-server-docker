@@ -47,7 +47,10 @@ RUN set -eu; \
     mkdir -p /out; \
     tar -xzf /tmp/dotnet.tar.gz -C /out; \
     rm -f /tmp/dotnet.tar.gz /out/LICENSE.txt /out/ThirdPartyNotices.txt; \
-    /out/dotnet --list-runtimes | grep -q "${DOTNET_VERSION}"
+    # 不能在构建机上跑 /out/dotnet 自检：这个阶段是 $BUILDPLATFORM，跨架构构建时
+    # 跑的是别的架构的 ELF（实测 OrbStack 报 Dynamic loader not found）。只能查目录。
+    test -x /out/dotnet; \
+    test -d "/out/shared/Microsoft.NETCore.App/${DOTNET_VERSION}"
 
 ###############################################################################
 # 拉包阶段：只在构建机架构上跑（--platform=$BUILDPLATFORM），不进最终镜像
@@ -142,10 +145,13 @@ ARG TMLVERSION
 ARG DOTNET_VERSION
 
 # tML 控制台里有中文指令名和世界名，locale 必须是 UTF-8（runtime-deps 自带 ICU）
+# TERM=dumb 是给 tty: true 用的：否则 .NET 会向 stdout 发终端标题（]0;Terraria Server...）
+# 和颜色转义（[39;49m），把 docker logs 弄脏。想要彩色输出自己覆盖这个值。
 ENV LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     DOTNET_NOLOGO=1 \
-    DOTNET_CLI_TELEMETRY_OPTOUT=1
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    TERM=dumb
 
 COPY --from=dotnet            /out/                /opt/tModLoader/dotnet/
 COPY --from=fetch             /opt/tModLoader      /opt/tModLoader
