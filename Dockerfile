@@ -1,24 +1,44 @@
 # tModLoader 专用服务器镜像。
 #
-# 官方 releases 的 tModLoader.zip 自带 Linux / Linux-arm64 原生库，本身就是跨架构包，
-# 所以最终镜像只需要官方 .NET 8 运行时。不用官方 DedicatedServerUtils 那套：
-# 它装 steamcmd（i386，arm 上根本起不来）再在容器里装 tML。
+# 官方 releases 的 tModLoader.zip 自带 Linux / Linux-arm64 原生库，本身就是跨架构包。
+# 不用官方 DedicatedServerUtils 那套：它装 steamcmd（i386，arm 上根本起不来）再在容器里装 tML。
+#
+# 启动走官方的 start-tModLoaderServer.sh。它自己维护 LaunchUtils/ 那套逻辑（版本探测、
+# SDL2 软链、dotnet 目录约定），好处是不用我们跟上游对齐；但它在本地找不到 dotnet 时会联网
+# 下载，所以这里把 .NET 8 预装到 /opt/tModLoader/dotnet，并把 runtimeconfig 的版本钉成同一个。
 #
 # 从创意工坊拉 mod 用 DepotDownloader（SteamRE），从源码编成 framework-dependent，
-# 复用镜像里那份 .NET 8 运行时（官方自包含包相当于再塞一份运行时，多 78MB）。
+# 复用 /opt/tModLoader/dotnet 那份运行时（官方自包含包相当于再塞一份运行时，多 78MB）。
 #
 # 版本必须和客户端 / 打包 mod 用的 tML 一致，否则 tML 拒绝加载 mod。
 ARG TMLVERSION=v2026.09.3.1
 ARG DD_VERSION=3.4.0
+# .NET 运行时补丁版本，必须和 tModLoader.runtimeconfig.json 里的 version 一致：
+# start 脚本用 DOTNET_ROLL_FORWARD=Disable 启本地 dotnet，版本对不上会直接启动失败。
+ARG DOTNET_VERSION=8.0.34
 
 ###############################################################################
-# busybox：运行时底座是 chiseled（没有 shell），入口脚本是 #!/bin/sh，
-# 排障也得有 ls/cat。这里做好静态 busybox 的 applet 符号链接树再整体 COPY（约 4MB）。
+# .NET 运行时：按目标架构取官方 tarball，装到 start 脚本约定的 $root/dotnet
+# （注意不是 dotnet_arm64：那个分支是 macOS 的，Linux 上 uname -m 是 aarch64）。
 ###############################################################################
-FROM busybox:stable AS busybox
-RUN mkdir -p /out \
- && cp /bin/busybox /out/ \
- && for a in $(/bin/busybox --list); do ln -sf busybox "/out/$a"; done
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS dotnet
+ARG DOTNET_VERSION
+ARG TARGETARCH
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) dn_arch=x64 ;; \
+      arm64) dn_arch=arm64 ;; \
+      *) echo "不支持的目标架构: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --http1.1 -o /tmp/dotnet.tar.gz \
+      "https://dotnetcli.azureedge.net/dotnet/Runtime/${DOTNET_VERSION}/dotnet-runtime-${DOTNET_VERSION}-linux-${dn_arch}.tar.gz"; \
+    mkdir -p /out; \
+    tar -xzf /tmp/dotnet.tar.gz -C /out; \
+    rm -f /tmp/dotnet.tar.gz /out/LICENSE.txt /out/ThirdPartyNotices.txt; \
+    /out/dotnet --list-runtimes | grep -q "${DOTNET_VERSION}"
 
 ###############################################################################
 # 拉包阶段：只在构建机架构上跑（--platform=$BUILDPLATFORM），不进最终镜像
@@ -34,7 +54,8 @@ RUN curl -fsSL --http1.1 -o /tmp/tml.zip \
  && mkdir -p /opt/tModLoader \
  && unzip -q /tmp/tml.zip -d /opt/tModLoader \
  && rm -f /tmp/tml.zip \
- && printf '%s\n' "${TMLVERSION}" > /opt/tModLoader/.ver
+ && printf '%s\n' "${TMLVERSION}" > /opt/tModLoader/.ver \
+ && chmod +x /opt/tModLoader/*.sh /opt/tModLoader/LaunchUtils/*.sh
 
 # 服务器用不到的东西删掉：别的平台的原生库、调试符号、XML 文档、客户端启动脚本。
 # 注意 tModLoader.runtimeconfig.dev.json 名字像调试残留，其实是 Libraries/ 的程序集探测路径
@@ -42,17 +63,32 @@ RUN curl -fsSL --http1.1 -o /tmp/tml.zip \
 # Content/ 是客户端美术资源，服务器用不到（删了实测能正常启动、加载 mod）。
 # Libraries/Native/Linux* 里的 SDL2/FNA3D/FAudio 不能删：服务器自己也得解析 SDL2（没有就直接报
 # Unable to load shared library 'SDL2'）。
+# LaunchUtils/ 和 start-tModLoaderServer.sh 要留着：启动走官方脚本。
 RUN cd /opt/tModLoader \
  && rm -rf Content Libraries/Native/Windows Libraries/Native/OSX \
-           LaunchUtils DedicatedServerUtils tModPorter tModPorter.dll.config \
+           DedicatedServerUtils tModPorter tModPorter.dll.config \
            tModLoader.pdb tModLoader.xml RecentGitHubCommits.txt tMLMod.targets \
            serverconfig.txt start-tModLoader.sh start-tModLoader-FamilyShare.sh \
-           start-tModLoaderServer.sh \
  && rm -f ./*.bat \
  && case "${TARGETARCH:-amd64}" in \
-      arm64) rm -rf Libraries/Native/Linux ;; \
+      arm64) rm -rf Libraries/Native/Linux \
+             && ln -s Linux-arm64 Libraries/Native/Linux ;; \
       *)     rm -rf Libraries/Native/Linux-arm64 ;; \
     esac
+
+# 官方 EnvironmentFix.sh 把 LD_LIBRARY_PATH 和 SDL2 软链写死在 Libraries/Native/Linux，
+# arm64 上真正的目录叫 Linux-arm64，上面那个软链就是为了让它能找到。
+# 它应用的 SDL2 软链目标名（libSDL2-2.0.so.0）和包里实际文件名（libSDL2-2.0.so）不一致，
+# 会造出一个断链；把真名先补上，让两边都能解析。
+RUN cd /opt/tModLoader/Libraries/Native && \
+    for d in Linux Linux-arm64; do \
+      [ -d "$d" ] && [ -f "$d/libSDL2-2.0.so" ] && [ ! -e "$d/libSDL2-2.0.so.0" ] \
+        && ln -s libSDL2-2.0.so "$d/libSDL2-2.0.so.0"; \
+    done; true
+
+# 官方脚本一律不改（start-tModLoaderServer.sh 的 exec 问题和信号转发由入口脚本在外部处理，
+# 见 scripts/entrypoint.sh）。这里只做文件系统层面的配合：arm64 上补 Linux 软链、
+# 补 SDL2 的 .so.0 软链，都是为了让 LaunchUtils/EnvironmentFix.sh 的写死路径能对上。
 
 ###############################################################################
 # DepotDownloader：按 tag 拉源码编成 net8.0 framework-dependent（约 8MB）。
@@ -82,31 +118,38 @@ RUN --mount=type=cache,target=/root/.nuget/packages \
     dotnet publish DepotDownloader/DepotDownloader.csproj -c Release -f net8.0 \
       --self-contained false -p:UseAppHost=false -p:DebugType=none -o /out/app
 # 不要 apphost：它是按构建机架构生成的，跨架构构建时架构不对。用 shell 包一层调 dll。
-RUN printf '%s\n' '#!/bin/sh' 'exec dotnet /opt/depotdownloader/DepotDownloader.dll "$@"' > /out/DepotDownloader \
+# 这里的 dotnet 必须写绝对路径：基础镜像是 runtime-deps，PATH 里没有 dotnet。
+RUN printf '%s\n' '#!/bin/sh' 'exec /opt/tModLoader/dotnet/dotnet /opt/depotdownloader/DepotDownloader.dll "$@"' > /out/DepotDownloader \
  && chmod +x /out/DepotDownloader \
  && cp /src/LICENSE /out/LICENSE
 
 ###############################################################################
-# 运行时：chiseled-extra = 精简掉的 Debian + ICU + tzdata（130MB，比 runtime:8.0 省 92MB）
+# 运行时：runtime-deps = Debian 用户空间 + ICU + tzdata + libssl，但没有 .NET 运行时
+# （dotnet 那份由上面的 dotnet 阶段按目标架构预装到 /opt/tModLoader/dotnet）。
 ###############################################################################
-FROM mcr.microsoft.com/dotnet/runtime:8.0-noble-chiseled-extra
+FROM mcr.microsoft.com/dotnet/runtime-deps:8.0-bookworm-slim
 
-# chiseled 默认 USER app(1654)，但入口脚本要写 /opt/tModLoader/tModLoader-Logs 和数据卷
-USER root
+ARG TMLVERSION
+ARG DOTNET_VERSION
 
-# tML 控制台里有中文指令名和世界名，locale 必须是 UTF-8（chiseled-extra 自带 ICU）
+# tML 控制台里有中文指令名和世界名，locale 必须是 UTF-8（runtime-deps 自带 ICU）
 ENV LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     DOTNET_NOLOGO=1 \
     DOTNET_CLI_TELEMETRY_OPTOUT=1
 
-# chiseled 的 /bin 是空目录：补上 busybox，入口脚本和 docker exec 才有 shell 和常用命令
-COPY --from=busybox           /out/              /bin/
-COPY --from=fetch             /opt/tModLoader    /opt/tModLoader
-COPY --from=depotdownloader   /out/app/          /opt/depotdownloader/
+COPY --from=dotnet            /out/                /opt/tModLoader/dotnet/
+COPY --from=fetch             /opt/tModLoader      /opt/tModLoader
+COPY --from=depotdownloader   /out/app/            /opt/depotdownloader/
 COPY --from=depotdownloader   /out/DepotDownloader /usr/local/bin/DepotDownloader
-COPY --from=depotdownloader   /out/LICENSE        /licenses/DepotDownloader-LICENSE
-COPY --chmod=0755 scripts/entrypoint.sh           /usr/local/bin/entrypoint.sh
+COPY --from=depotdownloader   /out/LICENSE         /licenses/DepotDownloader-LICENSE
+COPY --chmod=0755 scripts/entrypoint.sh             /usr/local/bin/entrypoint.sh
+
+# runtimeconfig 的工作目录是 /opt/tModLoader，dotnet 又得在 $root/dotnet，所以把两边的
+# 版本钉成一致。改这个值只改 Dockerfile 里的 ARG DOTNET_VERSION 即可，下面这行自动跟随。
+RUN sed -i "s|\"version\": \"[0-9.]*\"|\"version\": \"${DOTNET_VERSION}\"|" \
+          /opt/tModLoader/tModLoader.runtimeconfig.json \
+ && grep -q "\"version\": \"${DOTNET_VERSION}\"" /opt/tModLoader/tModLoader.runtimeconfig.json
 
 # 工作目录必须是安装目录：tModLoader.runtimeconfig.dev.json 里的 additionalProbingPaths（Libraries）
 # 是相对 CWD 解析的，换到别的目录启动会直接 FileNotFound: ReLogic。
@@ -114,6 +157,6 @@ COPY --chmod=0755 scripts/entrypoint.sh           /usr/local/bin/entrypoint.sh
 WORKDIR /opt/tModLoader
 EXPOSE 7777
 
-# entrypoint 末尾 exec dotnet，dotnet 即 PID 1，docker stop 的 SIGTERM 直接进 tML 的存盘退出流程，
-# 所以不需要 tini 之类的 init。
+# 入口脚本最后起官方的 start-tModLoaderServer.sh，并自己当 supervisor：向整个进程组转发信号、
+# 等 dotnet 存完盘才退出（PID 1 先退的话容器会被直接干掉）。
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

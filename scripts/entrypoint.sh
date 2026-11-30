@@ -174,7 +174,8 @@ download_workshop_mods
 update_enabled_json
 generate_config
 
-set -- -server -tmlsavedirectory "$SAVE_DIR" -config "$CONFIG" -nosteam
+# -server 由 start-tModLoaderServer.sh 自己拼（它固定先加 -server 再加透传参数），这里不重复。
+set -- -tmlsavedirectory "$SAVE_DIR" -config "$CONFIG" -nosteam
 if [ "$WORKSHOP_FOLDER" = "none" ]; then
 	set -- "$@" -steamworkshopfolder none
 elif [ -d "$WORKSHOP_FOLDER" ]; then
@@ -200,4 +201,47 @@ fi
 log "tModLoader $(cat /opt/tModLoader/.ver 2>/dev/null || echo 未知) | 存档 $SAVE_DIR | 口令 $(if [ -n "${PASSWORD:-}" ]; then echo 已设置; else echo 无; fi)"
 log "启动参数：$*"
 
-exec dotnet /opt/tModLoader/tModLoader.dll "$@"
+# 启动交给官方的 start-tModLoaderServer.sh（设备探测、SDL2 软链、dotnet 目录约定都是它维护的）。
+# 不改它，但它两个行为需要在这里兼容：
+#
+# 1. 它末尾是 "./LaunchUtils/ScriptCaller.sh $launch_args" 而不是 exec，所以链是
+#    “本脚本 → bash(官方脚本) → dotnet”。docker stop 的 SIGTERM 只送给 PID 1，bash 不转发，
+#    dotnet 收不到、世界不会存盘。所以这里向整个进程组广播信号。
+# 2. 存盘要几秒。如果 PID 1 提前退出，容器被干掉，存盘就断了。所以要等整组退完再走。
+
+group_alive() {
+	for p in /proc/[0-9]*; do
+		pid=${p#/proc/}
+		[ "$pid" = "$$" ] && continue
+		# /proc/<pid>/stat 的 comm 里可能有空格，先砍到最后一个 ')'：state ppid pgrp ...
+		# 这里就是要拆分成位置参数，不能加引号
+		# shellcheck disable=SC2046
+		set -- $(sed 's/^[^)]*)//' "$p/stat" 2>/dev/null)
+		[ "${3:-}" = "$$" ] && return 0
+	done
+	return 1
+}
+
+# 只由 trap 调用
+# shellcheck disable=SC2329
+on_signal() {
+	# 先忽略，免得下面广播回来的那份把自己弄死
+	trap '' TERM INT
+	kill -TERM 0 2>/dev/null || true
+}
+
+trap on_signal TERM INT
+
+# stdin 必须显式接回来：dash 在无 job control 时会把后台命令的 fd0 换成 /dev/null，
+# 而且是先换再执行重定向，写 `<&0` 没用；先备份到一个新 fd 再 `<&3` 才成立。
+# tML 控制台全靠 stdin 读指令，不接就只有日志没有交互。
+exec 3<&0
+/opt/tModLoader/start-tModLoaderServer.sh "$@" <&3 &
+child=$!
+# set -e 下 wait 被信号打断（返回 143）会直接退出脚本，drain 就不跑了，所以显式接住
+status=0
+wait "$child" || status=$?
+
+# 信号之后 dotnet 还在存盘，等整组（含它）退干净。PID 1 先退的话容器会被直接干掉。
+while group_alive; do sleep 1; done
+exit "$status"

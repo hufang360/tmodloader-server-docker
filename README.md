@@ -1,7 +1,8 @@
 # tModLoader 专用服务器（Docker）
 
 [tModLoader](https://github.com/tModLoader/tModLoader) 专用服务器镜像，`linux/amd64` + `linux/arm64` 双架构。
-镜像里是官方 release 包 + 官方 .NET 8 运行时（chiseled-extra 精简底座）；从创意工坊拉 mod 用
+镜像里是官方 release 包 + 官方 .NET 8 运行时；启动走官方的 `start-tModLoaderServer.sh`
+（原样不改），从创意工坊拉 mod 用
 [DepotDownloader](https://github.com/SteamRE/DepotDownloader)，**不含 SteamCMD**。
 
 - 镜像：`hufang360/tmodloader-server`（Docker Hub）、`ghcr.io/hufang360/tmodloader-server`（GHCR）
@@ -127,7 +128,8 @@ docker compose logs --tail 20
 
 ## 停止与备份
 
-`docker stop` 会发 SIGTERM，tML 收到后存盘再退出（`exec dotnet` 让 dotnet 就是 PID 1），
+`docker stop` 会发 SIGTERM，tML 收到后存盘再退出。入口脚本会向整个进程组转发信号，
+并等存盘真正完成才退出（PID 1 提前死的话容器会被直接干掉）。
 compose 里给了 `stop_grace_period: 60s`。世界文件在 `data/Worlds/`，`Backups/` 里是 tML 自己的备份。
 
 ## 构建与发布
@@ -158,9 +160,13 @@ git commit -am "chore: tModLoader v2026.10.1.2" && git tag v2026.10.1.2 && git p
 
 ## 备注
 
-- 底座是 .NET 的 chiseled 镜像，里面没有 bash / apt / coreutils，只有一个静态 busybox。
-  `docker exec -it tml sh` 能进，`ls`/`cat`/`vim`(vi)/`tar` 这些 busybox applet 都有，
-  但 `apt install` 这种就没有。换这点体积（省 90MB）自己权衡。
+- 底座是 `runtime-deps:8.0-bookworm-slim`（Debian 用户空间 + ICU），.NET 运行时是预装到
+  `/opt/tModLoader/dotnet` 的官方 tarball，版本必须和 `tModLoader.runtimeconfig.json` 一致
+  （`Dockerfile` 里 `ARG DOTNET_VERSION` 一处改，两边自动跟随）。
+  官方脚本只有在本地找不到 dotnet 时才会联网下载，所以预装好就不会下载。
+- `start-tModLoaderServer.sh` 等官方脚本一律不改。它末尾不是 `exec`，dotnet 会是孙子进程，
+  所以入口脚本自己当 supervisor 转发信号 + 等存盘；arm64 上还补了 `Libraries/Native/Linux`
+  软链（它把原生库路径写死成这个名字，而 Linux arm64 的真目录叫 `Linux-arm64`）。
 - 镜像里 `/opt/tModLoader` 是安装目录，**工作目录必须是它**：`tModLoader.runtimeconfig.dev.json`
   的 `additionalProbingPaths`（`Libraries`）按 CWD 解析，换个目录启动会报 `FileNotFound: ReLogic`。
 - 本仓库只做打包，tModLoader 的版权和许可归其作者；DepotDownloader 的许可见
