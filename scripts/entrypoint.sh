@@ -35,11 +35,24 @@ collect_ids() {
 	} | tr -d '\r' | grep -oE '[0-9]{6,}' | sort -u
 }
 
+# 想完全手动管 mod（自己丢 .tmod / 自己写 enabled.json）就 SKIP_MOD_UPDATE=1：
+# 既不下载工坊，也不动 enabled.json。WORKSHOP_DOWNLOAD=0 只关下载，仍会补 enabled.json。
+skip_mod_update() {
+	case "${SKIP_MOD_UPDATE:-0}" in
+	0|""|false|False|FALSE|no|No|NO) return 1 ;;
+	esac
+	return 0
+}
+
 download_workshop_mods() {
 	ids=$(collect_ids)
 	[ -n "$ids" ] || return 0
 	if [ "$WORKSHOP_FOLDER" = "none" ]; then
 		log "WORKSHOP_FOLDER=none，跳过创意工坊下载"
+		return 0
+	fi
+	if skip_mod_update; then
+		log "SKIP_MOD_UPDATE=1，跳过创意工坊下载"
 		return 0
 	fi
 	if [ "${WORKSHOP_DOWNLOAD:-1}" = "0" ]; then
@@ -79,6 +92,10 @@ update_enabled_json() {
 	ids=$(collect_ids)
 	[ -n "$ids" ] || return 0
 	if [ "$WORKSHOP_FOLDER" = "none" ]; then
+		return 0
+	fi
+	if skip_mod_update; then
+		log "SKIP_MOD_UPDATE=1，跳过 enabled.json 更新"
 		return 0
 	fi
 	enabled="$SAVE_DIR/Mods/enabled.json"

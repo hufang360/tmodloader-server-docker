@@ -27,6 +27,8 @@ services:
       DIFFICULTY: ${DIFFICULTY:-}
       # 创意工坊 id，逗号分隔；也可以写进 ./data/Mods/install.txt
       WORKSHOP_IDS: ${WORKSHOP_IDS:-}
+      # 1 = 不下载工坊 mod、也不改 enabled.json
+      SKIP_MOD_UPDATE: ${SKIP_MOD_UPDATE:-0}
       # 额外启动参数，例如 "-npcstream 30 -modpack xyz"
       EXTRA_ARGS: ${EXTRA_ARGS:-}
       TZ: ${TZ:-Asia/Shanghai}

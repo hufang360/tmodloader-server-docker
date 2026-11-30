@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 把 docs/dockerhub.md 同步成 Docker Hub 仓库的「说明」（Overview）和一句话简介。
+# 把 README.md 同步成 Docker Hub 仓库的「说明」（Overview）和一句话简介。
+# 两边内容就一份，不另外维护 Docker Hub 专用文档。
 #
 #   DOCKERHUB_USERNAME=hufang360 DOCKERHUB_TOKEN=dckr_pat_xxx scripts/dockerhub-sync.sh
 #
@@ -17,7 +18,7 @@ cd "$(dirname "$0")/.."
 : "${DOCKERHUB_TOKEN:?需要 DOCKERHUB_TOKEN}"
 REPO="${REPO:-tmodloader-server}"
 SHORT_DESC="${SHORT_DESC:-tModLoader 专用服务器镜像，amd64/arm64 双架构；不含 SteamCMD，可从创意工坊自动下载 mod}"
-FILE="${FILE:-docs/dockerhub.md}"
+FILE="${FILE:-README.md}"
 
 curl_() { if [ -n "${PROXY:-}" ]; then curl -s -x "$PROXY" "$@"; else curl -s "$@"; fi; }
 api="https://hub.docker.com/v2/repositories/$DOCKERHUB_USERNAME/$REPO/"

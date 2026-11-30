@@ -1,6 +1,6 @@
 name: Sync Docker Hub overview
 
-# 把 docs/dockerhub.md 同步到 Docker Hub 仓库的「说明」。
+# 把 README.md 同步到 Docker Hub 仓库的「说明」。
 # 改了文档就自动跑，省得手动去网页上粘。
 #
 # 注意：DOCKERHUB_TOKEN 需要有改仓库设置的权限（创建 PAT 时 Read/Write/Delete 全勾）。
@@ -10,7 +10,7 @@ on:
   push:
     branches: [main]
     paths:
-      - docs/dockerhub.md
+      - README.md
       - scripts/dockerhub-sync.sh
       - .github/workflows/dockerhub-docs.yml
   workflow_dispatch:
