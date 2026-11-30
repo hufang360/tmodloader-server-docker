@@ -21,6 +21,11 @@ on:
         required: false
         type: string
         default: ""
+      dotnet_version:
+        description: ".NET 运行时补丁版（留空 = Dockerfile 里的 DOTNET_VERSION）"
+        required: false
+        type: string
+        default: ""
       push_latest:
         description: "是否同时覆盖 latest"
         required: true
@@ -32,6 +37,11 @@ on:
         description: "要打包的 tML 版本"
         required: true
         type: string
+      dotnet_version:
+        description: ".NET 运行时补丁版（留空 = Dockerfile 默认）"
+        required: false
+        type: string
+        default: ""
       push_latest:
         description: "是否同时覆盖 latest"
         required: false
@@ -45,6 +55,9 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # 多出来的耗时主要在 DepotDownloader：要拉 dotnet/sdk:8.0 并编译一次
+    # （最终镜像里只留 7.5MB 的 framework-dependent 产物）。
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -73,6 +86,15 @@ jobs:
           [[ "$v" == v* ]] || v="v$v"
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "版本：$v"
+
+          # 空字符串会覆盖 Dockerfile 的默认值，所以没给就干脆不传
+          args="TMLVERSION=$v"
+          if [ -n "${{ inputs.dotnet_version }}" ]; then
+            args="$args"$'\n'"DOTNET_VERSION=${{ inputs.dotnet_version }}"
+          fi
+          echo "args<<__EOF__" >> "$GITHUB_OUTPUT"
+          echo "$args" >> "$GITHUB_OUTPUT"
+          echo "__EOF__" >> "$GITHUB_OUTPUT"
 
       - name: Log in to Docker Hub
         uses: docker/login-action@v3
@@ -110,8 +132,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            TMLVERSION=${{ steps.ver.outputs.version }}
+          build-args: ${{ steps.ver.outputs.args }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           # 关掉都能省事的两个附加产物：多架构镜像的 attestation 会让老客户端拉取报错

@@ -10,6 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 TMLVERSION="${TMLVERSION:-$(sed -n 's/^ARG TMLVERSION=//p' Dockerfile | head -1)}"
+DOTNET_VERSION="${DOTNET_VERSION:-$(sed -n 's/^ARG DOTNET_VERSION=//p' Dockerfile | head -1)}"
 IMAGE="${IMAGE:-${DOCKERHUB_USER:-$(id -un)}/tmodloader-server}"
 PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
 
@@ -46,14 +47,14 @@ case "$1" in
 	;;
 build)
 	shift
-	docker build --build-arg TMLVERSION="$TMLVERSION" \
+	docker build --build-arg TMLVERSION="$TMLVERSION" --build-arg DOTNET_VERSION="$DOTNET_VERSION" \
 		-t "$IMAGE:$TMLVERSION" -t "$IMAGE:latest" "$@" .
 	;;
 buildall)
 	shift
 	ensure_builder tml-multiarch
 	docker buildx build "${builder_args[@]}" --platform "$PLATFORMS" \
-		--build-arg TMLVERSION="$TMLVERSION" "$@" .
+		--build-arg TMLVERSION="$TMLVERSION" --build-arg DOTNET_VERSION="$DOTNET_VERSION" "$@" .
 	;;
 run)
 	shift
@@ -65,7 +66,7 @@ run)
 push)
 	shift
 	ensure_builder tml-multiarch
-	docker buildx build "${builder_args[@]}" --platform "$PLATFORMS" --build-arg TMLVERSION="$TMLVERSION" \
+	docker buildx build "${builder_args[@]}" --platform "$PLATFORMS" --build-arg TMLVERSION="$TMLVERSION" --build-arg DOTNET_VERSION="$DOTNET_VERSION" \
 		-t "$IMAGE:$TMLVERSION" -t "$IMAGE:latest" "$@" --push .
 	;;
 version)

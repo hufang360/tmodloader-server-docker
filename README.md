@@ -23,10 +23,10 @@ docker compose up -d
 docker compose logs -f
 ```
 
-不用 compose：
+不用 compose（`-it` 两个都要：`-i` 给控制台指令，`-t` 给 Ctrl-P Ctrl-Q 脱附）：
 
 ```bash
-docker run -d --name tml -i -p 7777:7777 -v "$PWD/data:/data" \
+docker run -d --name tml -it -p 7777:7777 -v "$PWD/data:/data" \
   -e PORT=7777 -e WORLD=Worlds/world.wld -e AUTOCREATE=1 -e WORLDNAME=world \
   hufang360/tmodloader-server:latest
 ```
@@ -132,6 +132,26 @@ docker compose logs --tail 20
 并等存盘真正完成才退出（PID 1 提前死的话容器会被直接干掉）。
 compose 里给了 `stop_grace_period: 60s`。世界文件在 `data/Worlds/`，`Backups/` 里是 tML 自己的备份。
 
+### 控制台
+
+`docker attach tml` 后直接打指令（`帮助` / `保存` / `退出` …，跟 `LANGUAGE` 走）。
+compose 里 `tty: true` 就是为了下面两个键能生效：
+
+| 按键 | 效果 |
+|---|---|
+| `Ctrl-P` `Ctrl-Q` | 脱离 attach，服务器继续跑 |
+| `Ctrl-C` | 存盘并停服（相当于 `docker stop`） |
+
+⚠️ compose 默认带 `restart: unless-stopped`，所以 Ctrl-C 之后容器会被自动拉起来，
+体感像“没停”—— 日志里会看到 `正在进行退出前保存……` 然后重启（`docker inspect` 的
+`RestartCount` 加一）。真想停就 `docker compose down` 或 `docker stop tml`。
+
+不想 attach 也可以直接往它的 stdin 写，适合写脚本：
+`docker exec tml sh -c 'echo 保存 > /proc/1/fd/0'`。
+
+注意 `tty: true` 的代价：tML 会往输出里加 ANSI 颜色和终端标题转义序列，
+`docker logs` 里会看到 `^[[39;49m`、`^[]0;Terraria Server: world` 这类字符。
+
 ## 构建与发布
 
 ```bash
@@ -141,6 +161,26 @@ scripts/cli.sh run       # 用 ./data 起一个临时服务器
 scripts/cli.sh push      # 双架构构建并推 Docker Hub（需 docker login）
 scripts/dockerhub-sync.sh  # 把 README.md 同步成 Docker Hub 仓库说明
 ```
+
+镜像构成（约 355MB uncompressed）：
+
+| 层 | 体积 | 说明 |
+|---|---|---|
+| `runtime-deps:8.0-bookworm-slim` | 144MB | Debian 用户空间 + ICU + libssl，**不含 .NET** |
+| `/opt/tModLoader/dotnet` | 76MB | 官方 tarball，按 `ARG DOTNET_VERSION` 拉取 |
+| tML 本体 | 118MB | 官方 release，删了 Content/ 和别的平台原生库 |
+| DepotDownloader | 7.5MB | 源码编成 net8.0 framework-dependent |
+
+DepotDownloader 之所以要从源码编：官方 3.4.0 起只发 net9.0 的 framework 包，
+跑不了这里的 .NET 8；而自包含包会再塞一份运行时（86MB）。构建时会拉一次
+`dotnet/sdk:8.0` 并编译，那部分不进最终镜像。
+
+⚠️ 改 `ARG DOTNET_VERSION` 时必须和 `tModLoader.runtimeconfig.json` 的 version 一致
+（Dockerfile 会自动把后者改成同一个值）。官方脚本用 `DOTNET_ROLL_FORWARD=Disable`
+启本地 dotnet，补丁号差一点就启动失败。
+
+⚠️ 跨架构构建时不要在那两个 `--platform=$BUILDPLATFORM` 的阶段里执行目标架构的二进制，
+会报 `Exec format error` / `Dynamic loader not found`（本地单架构构建发现不了）。
 
 CI 在 `.github/workflows/`：
 

@@ -6,10 +6,13 @@ services:
   tml:
     image: hufang360/tmodloader-server:latest
     container_name: tml
-    restart: unless-stopped
-    # 服务器从 stdin 读控制台指令：stdin 要开着，tty 关掉，宿主机才能把指令喂进去
+    # 只在非 0 退出（真崩溃）时拉起，且最多 5 次。人主动停服（docker stop / 控制台 Ctrl-C）
+    # 退出码是 0，不会被拉起来；想无限制自愈就改 unless-stopped。
+    restart: "on-failure:5"
+    # 控制台：stdin 开着才能发指令；tty 开着才能用 Ctrl-P Ctrl-Q 脱附（不带停服）。
+    # 两个都不开的话，Ctrl-C 就是默认的"停服"，且没有办法脱离 attach。
     stdin_open: true
-    tty: false
+    tty: true
     ports:
       - "${PORT:-7777}:${PORT:-7777}"
     environment:
