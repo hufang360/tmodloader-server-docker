@@ -4,12 +4,21 @@
 # 所以最终镜像只需要官方 .NET 8 运行时。不用官方 DedicatedServerUtils 那套：
 # 它装 steamcmd（i386，arm 上根本起不来）再在容器里装 tML。
 #
-# 从创意工坊拉 mod 用 DepotDownloader（SteamRE 的自包含 .NET 单文件，有 x64/arm64 两种），
-# 这样镜像才能在 amd64 和 arm64 上都工作。
+# 从创意工坊拉 mod 用 DepotDownloader（SteamRE），从源码编成 framework-dependent，
+# 复用镜像里那份 .NET 8 运行时（官方自包含包相当于再塞一份运行时，多 78MB）。
 #
 # 版本必须和客户端 / 打包 mod 用的 tML 一致，否则 tML 拒绝加载 mod。
 ARG TMLVERSION=v2026.09.3.1
 ARG DD_VERSION=3.4.0
+
+###############################################################################
+# busybox：运行时底座是 chiseled（没有 shell），入口脚本是 #!/bin/sh，
+# 排障也得有 ls/cat。这里做好静态 busybox 的 applet 符号链接树再整体 COPY（约 4MB）。
+###############################################################################
+FROM busybox:stable AS busybox
+RUN mkdir -p /out \
+ && cp /bin/busybox /out/ \
+ && for a in $(/bin/busybox --list); do ln -sf busybox "/out/$a"; done
 
 ###############################################################################
 # 拉包阶段：只在构建机架构上跑（--platform=$BUILDPLATFORM），不进最终镜像
@@ -43,41 +52,57 @@ RUN cd /opt/tModLoader \
     esac
 
 ###############################################################################
-# DepotDownloader：按目标架构取官方自包含发布包
+# DepotDownloader：按 tag 拉源码编成 net8.0 framework-dependent（约 8MB）。
+# 官方从 3.4.0 起只发 net9.0 的 framework 包，跑不了这里的 .NET 8；自包含包又自带一份
+# 运行时（86MB）。所以要打两个补丁：
+#   1. csproj 的 TargetFramework net9.0 → net8.0（另外删掉 global.json 里的 SDK 9 约束）
+#   2. Steam3Session 里 System.Threading.Lock（net9 新增类型）→ object
+# 补丁是 sed 精确匹配的，上游一改就编译失败，不会静默编出个坏东西。
 ###############################################################################
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS depotdownloader
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:8.0 AS depotdownloader
 ARG DD_VERSION
-ARG TARGETARCH
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
-RUN set -eu; \
-    case "${TARGETARCH:-amd64}" in \
-      amd64) dd_arch=x64 ;; \
-      arm64) dd_arch=arm64 ;; \
-      *) echo "不支持的目标架构: ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    url="https://github.com/SteamRE/DepotDownloader/releases/download/DepotDownloader_${DD_VERSION}/DepotDownloader-linux-${dd_arch}.zip"; \
-    curl -fsSL -o /tmp/dd.zip "$url"; \
-    mkdir -p /out; \
-    unzip -q /tmp/dd.zip -d /out; \
-    chmod +x /out/DepotDownloader; \
-    rm -f /tmp/dd.zip
+WORKDIR /src
+RUN curl -fsSL --http1.1 -o /tmp/dd.tar.gz \
+      "https://github.com/SteamRE/DepotDownloader/archive/refs/tags/DepotDownloader_${DD_VERSION}.tar.gz" \
+ && tar -xzf /tmp/dd.tar.gz -C /src --strip-components=1 \
+ && rm -f /tmp/dd.tar.gz /src/global.json \
+ && sed -i 's|<TargetFramework>net9.0</TargetFramework>|<TargetFramework>net8.0</TargetFramework>|' \
+          DepotDownloader/DepotDownloader.csproj \
+ && sed -i 's|private readonly Lock steamLock = new();|private readonly object steamLock = new();|' \
+          DepotDownloader/Steam3Session.cs \
+ && grep -q '<TargetFramework>net8.0</TargetFramework>' DepotDownloader/DepotDownloader.csproj \
+ && grep -q 'readonly object steamLock' DepotDownloader/Steam3Session.cs
+RUN --mount=type=cache,target=/root/.nuget/packages \
+    dotnet publish DepotDownloader/DepotDownloader.csproj -c Release -f net8.0 \
+      --self-contained false -p:UseAppHost=false -p:DebugType=none -o /out/app
+# 不要 apphost：它是按构建机架构生成的，跨架构构建时架构不对。用 shell 包一层调 dll。
+RUN printf '%s\n' '#!/bin/sh' 'exec dotnet /opt/depotdownloader/DepotDownloader.dll "$@"' > /out/DepotDownloader \
+ && chmod +x /out/DepotDownloader \
+ && cp /src/LICENSE /out/LICENSE
 
 ###############################################################################
-# 运行时
+# 运行时：chiseled-extra = 精简掉的 Debian + ICU + tzdata（130MB，比 runtime:8.0 省 92MB）
 ###############################################################################
-FROM mcr.microsoft.com/dotnet/runtime:8.0
+FROM mcr.microsoft.com/dotnet/runtime:8.0-noble-chiseled-extra
 
-# tML 控制台里有中文指令名和世界名，locale 必须是 UTF-8（dotnet/runtime 镜像自带 ICU）
+# chiseled 默认 USER app(1654)，但入口脚本要写 /opt/tModLoader/tModLoader-Logs 和数据卷
+USER root
+
+# tML 控制台里有中文指令名和世界名，locale 必须是 UTF-8（chiseled-extra 自带 ICU）
 ENV LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     DOTNET_NOLOGO=1 \
     DOTNET_CLI_TELEMETRY_OPTOUT=1
 
-COPY --from=fetch            /opt/tModLoader      /opt/tModLoader
-COPY --from=depotdownloader  /out/DepotDownloader /usr/local/bin/DepotDownloader
-COPY --from=depotdownloader  /out/LICENSE         /licenses/DepotDownloader-LICENSE
+# chiseled 的 /bin 是空目录：补上 busybox，入口脚本和 docker exec 才有 shell 和常用命令
+COPY --from=busybox           /out/              /bin/
+COPY --from=fetch             /opt/tModLoader    /opt/tModLoader
+COPY --from=depotdownloader   /out/app/          /opt/depotdownloader/
+COPY --from=depotdownloader   /out/DepotDownloader /usr/local/bin/DepotDownloader
+COPY --from=depotdownloader   /out/LICENSE        /licenses/DepotDownloader-LICENSE
 COPY --chmod=0755 scripts/entrypoint.sh           /usr/local/bin/entrypoint.sh
 
 # 工作目录必须是安装目录：tModLoader.runtimeconfig.dev.json 里的 additionalProbingPaths（Libraries）

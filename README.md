@@ -1,7 +1,7 @@
 # tModLoader 专用服务器（Docker）
 
 [tModLoader](https://github.com/tModLoader/tModLoader) 专用服务器镜像，`linux/amd64` + `linux/arm64` 双架构。
-镜像里是官方 release 包 + 官方 .NET 8 运行时；从创意工坊拉 mod 用
+镜像里是官方 release 包 + 官方 .NET 8 运行时（chiseled-extra 精简底座）；从创意工坊拉 mod 用
 [DepotDownloader](https://github.com/SteamRE/DepotDownloader)，**不含 SteamCMD**。
 
 - 镜像：`hufang360/tmodloader-server`（Docker Hub）、`ghcr.io/hufang360/tmodloader-server`（GHCR）
@@ -10,6 +10,8 @@
 
 相比官方 `DedicatedServerUtils` 那套：它装 SteamCMD（i386 依赖，arm 机器上根本起不来），
 启动时再从 Steam 下 tModLoader。这里直接打官方 GitHub release，启动即可用。
+
+源码与使用说明：<https://github.com/hufang360/tmodloader-server-docker>
 
 ## 快速开始
 
@@ -70,6 +72,7 @@ data/
 | `UPNP` | `0` | 自动端口映射 |
 | `WORKSHOP_IDS` | 空 | 创意工坊 id，逗号分隔，也接受完整链接 |
 | `WORKSHOP_DOWNLOAD` | `1` | 设 `0` 只加载已有工坊 mod，不联网下载 |
+| `SKIP_MOD_UPDATE` | `0` | 设 `1` 整个 mod 更新阶段都跳过：不下载工坊，也不改 `enabled.json` |
 | `WORKSHOP_FOLDER` | `/data/steamapps/workshop` | 设 `none` 等于 `-steamworkshopfolder none` |
 | `CONFIG_RESET` | `0` | 设 `1` 按环境变量重写 `serverconfig.txt` |
 | `MODPATH` / `MODPACK` | 空 | 对应 `-modpath` / `-modpack` |
@@ -134,7 +137,7 @@ scripts/cli.sh build     # 本机架构，打 :<版本> 和 :latest
 scripts/cli.sh buildall  # 双架构构建（只进 buildx 缓存，不 push）
 scripts/cli.sh run       # 用 ./data 起一个临时服务器
 scripts/cli.sh push      # 双架构构建并推 Docker Hub（需 docker login）
-scripts/dockerhub-sync.sh  # 把 docs/dockerhub.md 同步成 Docker Hub 仓库说明
+scripts/dockerhub-sync.sh  # 把 README.md 同步成 Docker Hub 仓库说明
 ```
 
 CI 在 `.github/workflows/`：
@@ -144,7 +147,7 @@ CI 在 `.github/workflows/`：
   需要的 Secrets：`DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`；GHCR 用内置 `GITHUB_TOKEN`。
 - `tml-version.yml`：每天检查 tML 稳定版，比 Dockerfile 里的新就改 `ARG TMLVERSION`、
   提交 + 打 tag 并触发构建。不需要就删掉这个文件。
-- `dockerhub-docs.yml`：改 `docs/dockerhub.md` 后自动同步到 Docker Hub 仓库说明。
+- `dockerhub-docs.yml`：改 `README.md` 后自动同步到 Docker Hub 仓库说明（两边同一份文档）。
 
 `ARG TMLVERSION` 是版本唯一来源，手动升级：
 
@@ -155,6 +158,9 @@ git commit -am "chore: tModLoader v2026.10.1.2" && git tag v2026.10.1.2 && git p
 
 ## 备注
 
+- 底座是 .NET 的 chiseled 镜像，里面没有 bash / apt / coreutils，只有一个静态 busybox。
+  `docker exec -it tml sh` 能进，`ls`/`cat`/`vim`(vi)/`tar` 这些 busybox applet 都有，
+  但 `apt install` 这种就没有。换这点体积（省 90MB）自己权衡。
 - 镜像里 `/opt/tModLoader` 是安装目录，**工作目录必须是它**：`tModLoader.runtimeconfig.dev.json`
   的 `additionalProbingPaths`（`Libraries`）按 CWD 解析，换个目录启动会报 `FileNotFound: ReLogic`。
 - 本仓库只做打包，tModLoader 的版权和许可归其作者；DepotDownloader 的许可见
