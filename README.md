@@ -187,9 +187,30 @@ CI 在 `.github/workflows/`：
 - `docker.yml`：推 `v*` tag 或手动触发 → 双架构构建，推 Docker Hub **和** GHCR。
   手动触发可以指定 tML 版本、是否覆盖 `latest`。
   需要的 Secrets：`DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`；GHCR 用内置 `GITHUB_TOKEN`。
-- `tml-version.yml`：每天检查 tML 稳定版，比 Dockerfile 里的新就改 `ARG TMLVERSION`、
-  提交 + 打 tag 并触发构建。不需要就删掉这个文件。
+- `tml-version.yml`：每周一自动查 tML 稳定版，比 Dockerfile 里的新就改 `ARG TMLVERSION`、
+  提交 + 打 tag 并触发构建；**失败会自动开 issue**（已有同名 open issue 就追加评论），
+  不会静默断掉。注意 GitHub 会在仓库 60 天无活动后自动停用定时任务 ——
+  想万无一失就在本机加一条 cron / launchd：`gh workflow run tml-version.yml`。
 - `dockerhub-docs.yml`：改 `README.md` 后自动同步到 Docker Hub 仓库说明（两边同一份文档）。
+
+### 手动更新到指定版本
+
+知道版本号后不用等每周检查，直接立刻构建：
+
+```bash
+# 指定版本构建并推送（v 前缀可省）
+gh workflow run tml-version.yml -f tml_version=v2026.10.1.2 -f push_latest=true
+
+# 或者网页：Actions → Track new tModLoader release → Run workflow → 填 tml_version
+
+# 版本没变但想重发一次镜像
+gh workflow run tml-version.yml -f force=true
+
+gh run watch   # 盯进度
+```
+
+它会像自动流程一样：改 `ARG TMLVERSION` → 提交 → 打 tag → 构建推送（Docker Hub + GHCR）。
+`push_latest` 决定要不要同时覆盖 `latest`。
 
 `ARG TMLVERSION` 是版本唯一来源，手动升级：
 
