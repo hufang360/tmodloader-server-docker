@@ -7,7 +7,7 @@
 ，`linux/amd64` + `linux/arm64` 双架构。
 
 - 镜像：`hufang360/tmodloader-server`（Docker Hub）、`ghcr.io/hufang360/tmodloader-server`（GHCR）
-- tag：`latest` 和 tML 版本号（例如 `v2026.09.3.1`）
+- tag：`latest` 和 tML 版本号（例如 `v2026.10.3.1`）
 - 版本必须和客户端 / 打包 mod 用的 tML 一致，否则 mod 会被拒绝加载
 
 相比官方 `DedicatedServerUtils` 那套：它装 SteamCMD（i386 依赖，arm 机器上根本起不来），

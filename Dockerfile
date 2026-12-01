@@ -16,7 +16,7 @@
 # 复用 $root/dotnet 这份运行时（官方自包含包 83MB，相当于再塞一份运行时）。
 #
 # 版本必须和客户端 / 打包 mod 用的 tML 一致，否则 tML 拒绝加载 mod。
-ARG TMLVERSION=v2026.09.3.1
+ARG TMLVERSION=v2026.10.3.1
 ARG DD_VERSION=3.4.0
 # .NET 运行时补丁版：只决定 tarball 版本和 runtimeconfig 里的 version，与底座 tag 无关。
 # 不能跨 major（tML 是 net8.0 应用），下面有 build 期断言。
