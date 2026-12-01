@@ -4,35 +4,34 @@
 # 不用官方 DedicatedServerUtils 那套：它装 steamcmd（i386，arm 上根本起不来）再在容器里装 tML。
 #
 # 启动走官方的 start-tModLoaderServer.sh。它自己维护 LaunchUtils/ 那套逻辑（版本探测、
-# SDL2 软链、dotnet 目录约定），好处是不用我们跟上游对齐；但它在本地找不到 dotnet 时会联网
-# 下载，所以这里把 .NET 8 预装到 /opt/tModLoader/dotnet，并把 runtimeconfig 的版本钉成同一个。
+# SDL2 软链、dotnet 目录约定），好处是不用我们跟上游对齐。它找 dotnet 的顺序是：
+# 先看 $root/dotnet/dotnet，有就用它并设 DOTNET_ROLL_FORWARD=Disable（“Launched Using
+# Local Dotnet”）；没有才联网下载；再不行才用 PATH 里的。第一分支就是 tML 自己装完运行时
+# 的行为，这里直接复现它：把 8.0 解压到 /opt/tModLoader/dotnet。
 #
-# 从创意工坊拉 mod 用 DepotDownloader（SteamRE），从源码编成 framework-dependent，
-# 复用 /opt/tModLoader/dotnet 那份运行时（官方自包含包相当于再塞一份运行时，多 78MB）。
+# 代价是 Disable 关掉了版本宽松匹配，runtimeconfig.json 的 version 必须和装进去的补丁版
+# 完全一致——两边都从 ARG DOTNET_VERSION 来，不手填。
+#
+# 从创意工坊拉 mod 用 DepotDownloader（SteamRE），从源码编成 net8.0 framework-dependent，
+# 复用 $root/dotnet 这份运行时（官方自包含包 83MB，相当于再塞一份运行时）。
 #
 # 版本必须和客户端 / 打包 mod 用的 tML 一致，否则 tML 拒绝加载 mod。
 ARG TMLVERSION=v2026.09.3.1
 ARG DD_VERSION=3.4.0
-# .NET 运行时补丁版本，必须和 tModLoader.runtimeconfig.json 里的 version 一致：
-# start 脚本用 DOTNET_ROLL_FORWARD=Disable 启本地 dotnet，版本对不上会直接启动失败。
+# .NET 运行时补丁版：只决定 tarball 版本和 runtimeconfig 里的 version，与底座 tag 无关。
+# 不能跨 major（tML 是 net8.0 应用），下面有 build 期断言。
 ARG DOTNET_VERSION=8.0.34
 
-# 备选：直接拿 dotnet/runtime:8.0 当底座，不单独装一份运行时（可以省掉下面的 dotnet 阶段），
-# 靠 ScriptCaller 的 fallback 分支用系统 dotnet。两种做法体积几乎一样（runtime:8.0 ≈
-# runtime-deps + tarball），区别只在：
-#   - 预装到 $root/dotnet：脚本走 "Launched Using Local Dotnet"，会 DOTNET_ROLL_FORWARD=Disable，
-#     所以 runtimeconfig 的补丁号必须和装的完全一致（就是这个 ARG）。
-#   - 共用底座（$root/dotnet 不存在）：脚本走 "Launched Using System Dotnet"，默认 minor rollforward，
-#     runtimeconfig 留 8.0.0 就行，8.0.x 任意补丁版都能跑（底座 tag 浮动也不会炸）；
-#     代价是 InstallDotNet.sh 会先报一句下载失败（没 curl/wget）再回退，输出略丑。
-
 ###############################################################################
-# .NET 运行时：按目标架构取官方 tarball，装到 start 脚本约定的 $root/dotnet
+# .NET 运行时：按目标架构取官方 tarball，解压到 start 脚本约定的 $root/dotnet
 # （注意不是 dotnet_arm64：那个分支是 macOS 的，Linux 上 uname -m 是 aarch64）。
 ###############################################################################
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS dotnet
 ARG DOTNET_VERSION
 ARG TARGETARCH
+RUN case "${DOTNET_VERSION}" in 8.0.*) ;; \
+      *) echo "tML 是 net8.0 应用，DOTNET_VERSION 必须是 8.0.x（当前 ${DOTNET_VERSION}）" >&2; exit 1 ;; \
+    esac
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
@@ -98,17 +97,20 @@ RUN cd /opt/tModLoader/Libraries/Native && \
         && ln -s libSDL2-2.0.so "$d/libSDL2-2.0.so.0"; \
     done; true
 
-# 官方脚本一律不改（start-tModLoaderServer.sh 的 exec 问题和信号转发由入口脚本在外部处理，
-# 见 scripts/entrypoint.sh）。这里只做文件系统层面的配合：arm64 上补 Linux 软链、
-# 补 SDL2 的 .so.0 软链，都是为了让 LaunchUtils/EnvironmentFix.sh 的写死路径能对上。
+# 除了下面把 InstallDotNet.sh 换成空操作，官方脚本一律不改（start-tModLoaderServer.sh 的
+# exec 问题和信号转发由入口脚本在外部处理，见 scripts/entrypoint.sh）。这里只做文件系统
+# 层面的配合：arm64 上补 Linux 软链、补 SDL2 的 .so.0 软链，都是为了让
+# LaunchUtils/EnvironmentFix.sh 的写死路径能对上。
 
 ###############################################################################
 # DepotDownloader：按 tag 拉源码编成 net8.0 framework-dependent（约 8MB）。
 # 官方从 3.4.0 起只发 net9.0 的 framework 包，跑不了这里的 .NET 8；自包含包又自带一份
-# 运行时（86MB）。所以要打两个补丁：
+# 运行时（解压后 83MB）。所以要打两个补丁：
 #   1. csproj 的 TargetFramework net9.0 → net8.0（另外删掉 global.json 里的 SDK 9 约束）
 #   2. Steam3Session 里 System.Threading.Lock（net9 新增类型）→ object
-# 补丁是 sed 精确匹配的，上游一改就编译失败，不会静默编出个坏东西。
+# 补丁是 sed 精确匹配的，且后面有守卫：上游改了写法、或者新增一处 net9/Lock 用法，
+# 都在构建期就红，不会静默编出个半 net8 的二进制。
+# 代价：每次 bump DD_VERSION 都要重跑一遍 CI（含一次真实工坊 manifest 下载）。
 ###############################################################################
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:8.0 AS depotdownloader
 ARG DD_VERSION
@@ -119,25 +121,34 @@ WORKDIR /src
 RUN curl -fsSL --http1.1 -o /tmp/dd.tar.gz \
       "https://github.com/SteamRE/DepotDownloader/archive/refs/tags/DepotDownloader_${DD_VERSION}.tar.gz" \
  && tar -xzf /tmp/dd.tar.gz -C /src --strip-components=1 \
- && rm -f /tmp/dd.tar.gz /src/global.json \
+ && rm -f /tmp/dd.tar.gz \
+    # global.json 只是 SDK 版本 pin（9.0.100），删掉让镜像里的 SDK 8 接管。
+    # 带上断言而不是裸 rm -f：上游哪天删了它、或把 SDK 约束换了地方，这一行会红——
+    # 免得我们以为什么都没变、实际在用另一套 SDK 编。
+ && test -f global.json && grep -q '"sdk"' global.json && rm -f global.json \
  && sed -i 's|<TargetFramework>net9.0</TargetFramework>|<TargetFramework>net8.0</TargetFramework>|' \
           DepotDownloader/DepotDownloader.csproj \
  && sed -i 's|private readonly Lock steamLock = new();|private readonly object steamLock = new();|' \
           DepotDownloader/Steam3Session.cs \
+    # 守卫：两处 sed 必须真的生效（不是空转），且不能有 net9 残留。
  && grep -q '<TargetFramework>net8.0</TargetFramework>' DepotDownloader/DepotDownloader.csproj \
- && grep -q 'readonly object steamLock' DepotDownloader/Steam3Session.cs
+ && grep -q 'readonly object steamLock' DepotDownloader/Steam3Session.cs \
+ && ! grep -rq 'net9\.0' --include='*.csproj' --include='*.props' . \
+ && ! grep -rqE '\bLock[[:space:]]+[A-Za-z_]+[[:space:]]*=[[:space:]]*new' --include='*.cs' DepotDownloader/
 RUN --mount=type=cache,target=/root/.nuget/packages \
     dotnet publish DepotDownloader/DepotDownloader.csproj -c Release -f net8.0 \
       --self-contained false -p:UseAppHost=false -p:DebugType=none -o /out/app
 # 不要 apphost：它是按构建机架构生成的，跨架构构建时架构不对。用 shell 包一层调 dll。
-# 这里的 dotnet 必须写绝对路径：基础镜像是 runtime-deps，PATH 里没有 dotnet。
+# dotnet 必须写绝对路径：底座是 runtime-deps，PATH 里没有 dotnet。
 RUN printf '%s\n' '#!/bin/sh' 'exec /opt/tModLoader/dotnet/dotnet /opt/depotdownloader/DepotDownloader.dll "$@"' > /out/DepotDownloader \
  && chmod +x /out/DepotDownloader \
  && cp /src/LICENSE /out/LICENSE
 
 ###############################################################################
-# 运行时：runtime-deps = Debian 用户空间 + ICU + tzdata + libssl，但没有 .NET 运行时
-# （dotnet 那份由上面的 dotnet 阶段按目标架构预装到 /opt/tModLoader/dotnet）。
+# 运行时：runtime-deps = Debian 用户空间 + ICU + tzdata + libssl，没有 .NET 运行时
+# （那份由上面的 dotnet 阶段按目标架构解压到 /opt/tModLoader/dotnet）。
+# tag 用浮动的 8.0，和 ARG DOTNET_VERSION 解耦：底座只管 OS 层（bookworm 内 ICU/libssl
+# 的 ABI 稳定，8.0.x 补丁不影响），补丁号由 tarball 自己带。
 ###############################################################################
 FROM mcr.microsoft.com/dotnet/runtime-deps:8.0-bookworm-slim
 
@@ -160,11 +171,23 @@ COPY --from=depotdownloader   /out/DepotDownloader /usr/local/bin/DepotDownloade
 COPY --from=depotdownloader   /out/LICENSE         /licenses/DepotDownloader-LICENSE
 COPY --chmod=0755 scripts/entrypoint.sh             /usr/local/bin/entrypoint.sh
 
-# runtimeconfig 的工作目录是 /opt/tModLoader，dotnet 又得在 $root/dotnet，所以把两边的
-# 版本钉成一致。改这个值只改 Dockerfile 里的 ARG DOTNET_VERSION 即可，下面这行自动跟随。
+# ScriptCaller.sh 用 DOTNET_ROLL_FORWARD=Disable 启本地 dotnet，runtimeconfig 的 version
+# 必须和装进去的补丁号字面相等，所以两边都从同一个 ARG 写，不手填。
 RUN sed -i "s|\"version\": \"[0-9.]*\"|\"version\": \"${DOTNET_VERSION}\"|" \
           /opt/tModLoader/tModLoader.runtimeconfig.json \
- && grep -q "\"version\": \"${DOTNET_VERSION}\"" /opt/tModLoader/tModLoader.runtimeconfig.json
+ && grep -q "\"version\": \"${DOTNET_VERSION}\"" /opt/tModLoader/tModLoader.runtimeconfig.json \
+ && test -d "/opt/tModLoader/dotnet/shared/Microsoft.NETCore.App/${DOTNET_VERSION}"
+
+# 官方 InstallDotNet.sh 在 $root/dotnet 里找不到 dotnet、或版本目录对不上时，会清掉旧版本
+# 再去下 dotnet-install.sh。镜像里没有 curl/wget，这条路只会把已装好的运行时删掉然后失败。
+# 正常情况下走到这时版本已经精确匹配，脚本本来就是空跑；换成空操作是为了把失败模式变成
+# 启动时报 "You must install or update .NET"，而不是先自己把 dotnet 删没。原件留 .bak。
+RUN mv /opt/tModLoader/LaunchUtils/InstallDotNet.sh \
+       /opt/tModLoader/LaunchUtils/InstallDotNet.sh.bak \
+ && printf '%s\n' '#!/bin/sh' \
+      'echo ".NET 运行时已预装在 /opt/tModLoader/dotnet，跳过 InstallDotNet.sh（原件见 .bak）"' \
+      > /opt/tModLoader/LaunchUtils/InstallDotNet.sh \
+ && chmod 0755 /opt/tModLoader/LaunchUtils/InstallDotNet.sh
 
 # 工作目录必须是安装目录：tModLoader.runtimeconfig.dev.json 里的 additionalProbingPaths（Libraries）
 # 是相对 CWD 解析的，换到别的目录启动会直接 FileNotFound: ReLogic。
