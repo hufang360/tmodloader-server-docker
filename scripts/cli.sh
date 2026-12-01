@@ -20,6 +20,7 @@ usage() {
 
 	环境变量：
 	  TMLVERSION=$TMLVERSION
+	  DOTNET_VERSION=$DOTNET_VERSION
 	  IMAGE=$IMAGE
 	  PLATFORMS=$PLATFORMS   (buildall / push)
 	  PORT=${PORT:-7777}     (run)
@@ -59,7 +60,9 @@ buildall)
 run)
 	shift
 	mkdir -p data
-	docker run --rm -it -p "${PORT:-7777}:${PORT:-7777}" \
+	# --stop-timeout 和 compose 里的 stop_grace_period 对齐：tML 收到 SIGTERM 后要先存世界，
+	# 默认 10s 不够，超时会被 SIGKILL（存档直接废）。
+	docker run --rm -it --stop-timeout 60 -p "${PORT:-7777}:${PORT:-7777}" \
 		-e PORT="${PORT:-7777}" -e AUTOCREATE=1 -e WORLDNAME=Test \
 		-v "$PWD/data:/data" "$IMAGE:$TMLVERSION" "$@"
 	;;
