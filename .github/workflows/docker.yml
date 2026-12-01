@@ -22,7 +22,7 @@ on:
         type: string
         default: ""
       dotnet_version:
-        description: ".NET 运行时补丁版（留空 = Dockerfile 里的 DOTNET_VERSION）"
+        description: ".NET 运行时补丁版（留空 = Dockerfile 里的 DOTNET_VERSION），如 8.0.34"
         required: false
         type: string
         default: ""
@@ -53,20 +53,19 @@ env:
   PLATFORMS: linux/amd64,linux/arm64
 
 jobs:
-  build:
+  # 先在本机架构上建出来、真的跑一遍，绿了才推。多架构构建（arm64 走 QEMU）要半小时，
+  # 等推完才发现镜像起不来就晚了。这里写的 gha 缓存后面的多架构构建会直接复用。
+  verify:
     runs-on: ubuntu-latest
-    # 多出来的耗时主要在 DepotDownloader：要拉 dotnet/sdk:8.0 并编译一次
-    # （最终镜像里只留 7.5MB 的 framework-dependent 产物）。
-    timeout-minutes: 60
+    timeout-minutes: 40
     permissions:
       contents: read
-      packages: write
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      args: ${{ steps.ver.outputs.args }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
@@ -96,11 +95,100 @@ jobs:
           echo "$args" >> "$GITHUB_OUTPUT"
           echo "__EOF__" >> "$GITHUB_OUTPUT"
 
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
+      - name: Build (linux/amd64 only)
+        uses: docker/build-push-action@v6
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: tmodloader-server:ci
+          build-args: ${{ steps.ver.outputs.args }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # 真起一个服务器：建图 → 监听 → SIGTERM 存盘退出，把整条链跑一遍。
+      # 重点不是“能启动”，而是启动后仍然姓“本地 dotnet”（预装的运行时被认出来）。
+      # 断言避开 “Server started”：tML 的输出跟 LANGUAGE 走，中文环境是“服务器已启动”。
+      # 盯“Server started”的上一行更稳：主循环里会打印一次监听端口。
+      - name: 冒烟测试：启动 / 建图 / 存盘退出
+        run: |
+          set -euo pipefail
+          mkdir -p ci-data
+          # 显式钉语言，别让基础镜像或后续改动影响输出文案
+          docker run -d --name smoke -e PORT=7777 -e LANGUAGE=en-US -e AUTOCREATE=1 -e WORLDNAME=CI \
+            -v "$PWD/ci-data:/data" tmodloader-server:ci
+          ok=0
+          for _ in $(seq 1 60); do
+            docker logs smoke > smoke.log 2>&1 || true
+            # Listening on port / 侦听端口 都算（tML 在服务器就绪前才打这一行）
+            if grep -qE "Listening on port|侦听端口" smoke.log; then ok=1; break; fi
+            sleep 5
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::error::服务器 300s 内没到监听状态"
+            tail -40 smoke.log
+            exit 1
+          fi
+          if ! grep -q "Launched Using Local Dotnet" smoke.log; then
+            echo "::error::没走 Local Dotnet，预装的运行时没被认出来"
+            grep -E "dotnet|Verifying" smoke.log
+            exit 1
+          fi
+          docker stop -t 60 smoke
+          # 重新抓：上面那份 smoke.log 是停服前的快照，存盘是在 SIGTERM 之后才打的
+          docker logs smoke > smoke.log 2>&1 || true
+          code=$(docker inspect -f '{{.State.ExitCode}}' smoke)
+          echo "退出码：$code"
+          grep -q "Saving before exit" smoke.log || { echo "::error::没存盘就退了"; tail -20 smoke.log; exit 1; }
+          [ "$code" = 0 ]
+
+      # 自编的 net8.0 版 DepotDownloader 能不能真的连上 Steam。
+      # -manifest-only 只取 manifest（约 10s、0 字节内容），但把匿名登录 / depot key /
+      # manifest 请求码 / protobuf 解析全跑了一遍——这才是 net9→net8 降级编译的风险点。
+      # 工坊 id 固定写一个 tML mod；假如那条被删了，这里会红，换一个即可。
+      - name: 冒烟测试：DepotDownloader 拉工坊 manifest
+        run: |
+          set -euo pipefail
+          mkdir -p ci-dd
+          for i in 1 2 3; do
+            echo "--- 第 $i 次 ---"
+            if docker run --rm --entrypoint DepotDownloader -v "$PWD/ci-dd:/w" tmodloader-server:ci \
+                 -app 1281930 -pubfile 2982372319 -manifest-only -dir /w > dd.log 2>&1 \
+               && grep -q "Got depot key" dd.log \
+               && grep -q "Disconnected from Steam" dd.log; then
+              cat dd.log
+              exit 0
+            fi
+            tail -20 dd.log
+            sleep 10
+          done
+          echo "::error::DepotDownloader 连不上 Steam 或拿不到 manifest"
+          exit 1
+
+      - name: 清理
+        if: always()
+        run: |
+          docker rm -f smoke >/dev/null 2>&1 || true
+          docker run --rm --entrypoint sh tmodloader-server:ci -c 'true' >/dev/null 2>&1 || true
+
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    # 多出来的耗时主要在 DepotDownloader：要拉 dotnet/sdk:8.0 并编译一次
+    # （最终镜像里只留 7.5MB 的 framework-dependent 产物）。
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -117,12 +205,12 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
             ghcr.io/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=${{ steps.ver.outputs.version }}
+            type=raw,value=${{ needs.verify.outputs.version }}
             type=raw,value=latest,enable=${{ github.ref_type == 'tag' || inputs.push_latest }}
           labels: |
             org.opencontainers.image.title=tModLoader dedicated server
             org.opencontainers.image.description=tModLoader dedicated server, no SteamCMD, amd64 + arm64
-            org.opencontainers.image.version=${{ steps.ver.outputs.version }}
+            org.opencontainers.image.version=${{ needs.verify.outputs.version }}
 
       - name: Build and push
         uses: docker/build-push-action@v6
@@ -132,7 +220,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: ${{ steps.ver.outputs.args }}
+          build-args: ${{ needs.verify.outputs.args }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           # 关掉都能省事的两个附加产物：多架构镜像的 attestation 会让老客户端拉取报错

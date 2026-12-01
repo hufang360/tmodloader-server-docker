@@ -1,0 +1,121 @@
+name: Track new DepotDownloader release
+
+# 每周检查一次 SteamRE/DepotDownloader：比 Dockerfile 里 pin 的 DD_VERSION 新，就
+#   1. 改 Dockerfile 的 ARG DD_VERSION
+#   2. 提交（不打 tag、不建 tag：镜像 tag 跟 tML 版本走，DD 升级只刷新 latest）
+#   3. 调用 docker.yml 重建并推 latest —— 其中 verify 闸门会真去工坊拉一次 manifest，
+#      所以 net9→net8 那两个补丁要是跟上游对不上了，这里就红
+# 失败会自动开 issue。
+#
+# 为什么要盯：DD 是自编的（net8.0），上游改了 csproj 的 TargetFramework 写法、
+# 或多出一处 System.Threading.Lock，我们的 sed 补丁就会失效。构建期能拦住，
+# 但“能编译”不等于“能连 Steam”，所以要定期把整条链跑一遍。
+
+on:
+  schedule:
+    # 每周一 03:43 UTC（错开 tml-version.yml 的 03:17）
+    - cron: "43 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      dd_version:
+        description: "指定版本立即更新，例如 3.4.0（留空 = 查上游最新稳定版）"
+        required: false
+        type: string
+        default: ""
+      force:
+        description: "版本没变化也重新构建"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  packages: write
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.cmp.outputs.changed }}
+      tml_version: ${{ steps.cmp.outputs.tml_version }}
+      dd_version: ${{ steps.cmp.outputs.dd_version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve target version
+        id: cmp
+        env:
+          # 带上 token 把限额从 60 次/小时提到 5000，避免共享出口 IP 偶发 403
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MANUAL: ${{ inputs.dd_version }}
+        run: |
+          set -euo pipefail
+
+          # Dockerfile 里是 3.4.0，上游 tag 是 DepotDownloader_3.4.0
+          current="$(sed -n 's/^ARG DD_VERSION=//p' Dockerfile | head -1)"
+          tml_version="$(sed -n 's/^ARG TMLVERSION=//p' Dockerfile | head -1)"
+          if [ -n "$MANUAL" ]; then
+            target="$MANUAL"
+          else
+            target="$(curl -fsSL --retry 3 --retry-all-errors \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              https://api.github.com/repos/SteamRE/DepotDownloader/releases \
+              | jq -r 'map(select(.prerelease == false and .draft == false)) | first | .tag_name' \
+              | sed 's/^DepotDownloader_//')"
+          fi
+          [ -n "$target" ] && [ "$target" != "null" ]
+          printf 'Dockerfile: %s / 目标: %s\n' "$current" "$target"
+          echo "dd_version=$target" >> "$GITHUB_OUTPUT"
+          echo "tml_version=$tml_version" >> "$GITHUB_OUTPUT"
+          if [ "$target" != "$current" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            sed -i "s/^ARG DD_VERSION=.*/ARG DD_VERSION=$target/" Dockerfile
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Commit
+        if: steps.cmp.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore: 跟进 DepotDownloader ${{ steps.cmp.outputs.dd_version }}"
+          git push
+
+  build:
+    needs: check
+    if: needs.check.outputs.changed == 'true' || inputs.force
+    uses: ./.github/workflows/docker.yml
+    with:
+      tml_version: ${{ needs.check.outputs.tml_version }}
+      push_latest: true
+    secrets: inherit
+
+  notify:
+    needs: [check, build]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or comment issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          VERSION: ${{ needs.check.outputs.dd_version }}
+        run: |
+          set -euo pipefail
+          title="DepotDownloader 自动跟进失败"
+          body=$(printf '自动跟进 DepotDownloader %s 失败。\n\n多半是 net9→net8 的两个 sed 补丁跟上游对不上了，或者工坊 manifest 冒烟没过。\n\n运行记录：%s\n' "${VERSION:-未知}" "$RUN_URL")
+          num=$(gh issue list -R "$REPO" --state open --limit 100 --json number,title \
+            --jq ".[] | select(.title == \"$title\") | .number" | head -1)
+          if [ -n "$num" ]; then
+            gh issue comment "$num" -R "$REPO" --body "$body"
+            echo "已在 issue #$num 追加评论"
+          else
+            gh issue create -R "$REPO" --title "$title" --body "$body"
+          fi
